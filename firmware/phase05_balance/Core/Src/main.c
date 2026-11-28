@@ -30,6 +30,8 @@
 #include <string.h>
 #include "mpu6500.h"
 #include "tilt.h"
+#include "pid.h"
+#include "motor_test.h"
 #include <math.h>
 /* USER CODE END Includes */
 
@@ -40,11 +42,23 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+#define MOTOR_TEST         0     /* 1 = run the motor test only; 0 = normal balance firmware */
 #define TICK_HZ            200U                  /* TIM6 update rate              */
 #define TICK_DT_S          (1.0f / TICK_HZ)      /* nominal tick period, 5 ms     */
 #define TELEMETRY_DIV      20U                   /* angle line every 20 ticks     */
 #define STATS_DIV          200U                  /* stats line every 200 ticks    */
 #define IMU_FAIL_LIMIT     5U                    /* consecutive failed reads      */
+
+/* ---- Balance control (Part 4) ---- */
+#define CONTROL_SIGN       (+1.0f)  /* set by the 4.4 sign check: +1 or -1            */
+#define SETPOINT_DEG       0.0f     /* balance angle, found in 4.5 step 1             */
+#define FALL_LIMIT_DEG     45.0f    /* |angle - setpoint| beyond this: fallen, disarm */
+#define ARM_WINDOW_DEG     5.0f     /* arming allowed only this close to the setpoint */
+#define KP                 40.0f     /* PWM counts per deg                             */
+#define KI                 0.0f     /* PWM counts per (deg x s)                       */
+#define KD                 0.0f     /* PWM counts per (deg/s)                         */
+#define I_LIMIT            300.0f   /* |integral term|, PWM counts (30 % duty)        */
+#define BTN_LOCKOUT_TICKS  60U      /* 300 ms: ignore contact bounce after a press    */
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -67,6 +81,11 @@ uint32_t g_ticks_total   = 0;   /* ticks consumed since start                   
 uint32_t g_ticks_missed  = 0;   /* ticks that arrived before the previous one was processed */
 uint32_t g_work_max_cyc  = 0;   /* longest IMU read + filter, CPU cycles         */
 uint32_t g_loop_max_cyc  = 0;   /* longest pass including UART output, CPU cycles */
+
+/* Balance control state. */
+PID      g_pid;
+uint8_t  g_armed = 0;           /* 1 = motors driven by the PID                    */
+float    g_out   = 0.0f;        /* last motor command, PWM counts                  */
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -152,6 +171,9 @@ int main(void)
   HAL_TIM_Encoder_Start(&htim2, TIM_CHANNEL_ALL);
   Motors_Init();
   Motors_Stop();
+#if MOTOR_TEST
+  Motor_Test_Run();                 /* never returns */
+#endif
   cycle_counter_init();
 
   /* IMU bring-up: orange LED on until calibration is done. */
@@ -171,7 +193,11 @@ int main(void)
   sprintf(g_msg, "# WHO_AM_I=0x%02X gyro_bias=%.1f LSB (%lu valid) tau=%.2f s\r\n",
           who, g_tilt.gyro_bias, (unsigned long)g_tilt.cal_valid, TILT_TAU_S);
   uart_print(g_msg);
-  uart_print("# time_ms,angle_deg,rate_dps\r\n");
+  PID_Init(&g_pid, KP, KI, KD, I_LIMIT, (float)PWM_MAX);
+  sprintf(g_msg, "# KP=%.2f KI=%.2f KD=%.3f SP=%.2f SIGN=%+.0f I_LIM=%.0f\r\n",
+          KP, KI, KD, SETPOINT_DEG, CONTROL_SIGN, I_LIMIT);
+  uart_print(g_msg);
+  uart_print("# time_ms,angle_deg,rate_dps,out_pwm,armed\r\n");
   uart_print("# stats: #S,ticks_total,ticks_missed,work_max_us,loop_max_us,imu_read_errors\r\n");
 
   /* Start the 200 Hz tick last, once everything else is ready. */
@@ -198,14 +224,49 @@ int main(void)
       g_ticks_total  += n;
 
       /* dt follows the ticks actually elapsed, so a late pass does not under-integrate. */
+      const float dt = (float)n * TICK_DT_S;
       static uint32_t imu_fail_run = 0;
-      if (Tilt_Update(&g_tilt, &hi2c1, (float)n * TICK_DT_S) == HAL_OK) {
+      if (Tilt_Update(&g_tilt, &hi2c1, dt) == HAL_OK) {
           imu_fail_run = 0;
       } else if (++imu_fail_run >= IMU_FAIL_LIMIT) {
           halt_with_blink("# IMU: 5 consecutive failed reads\r\n");
       }
       uint32_t work = DWT->CYCCNT - t_start;
       if (work > g_work_max_cyc) g_work_max_cyc = work;
+
+      /* ---- Arm / disarm: B1 (PA0, active high), rising edge, with a lockout ---- */
+      static uint8_t  btn_prev = 0;
+      static uint32_t btn_last = 0;
+      uint8_t btn = (HAL_GPIO_ReadPin(BTN_ARM_GPIO_Port, BTN_ARM_Pin) == GPIO_PIN_SET);
+      if (btn && !btn_prev && (g_ticks_total - btn_last) >= BTN_LOCKOUT_TICKS) {
+          btn_last = g_ticks_total;
+          if (g_armed) {
+              g_armed = 0;                                 /* disarming always allowed */
+          } else if (fabsf(g_tilt.angle - SETPOINT_DEG) < ARM_WINDOW_DEG) {
+              PID_Reset(&g_pid);
+              g_armed = 1;                                 /* arm only near upright    */
+          }
+      }
+      btn_prev = btn;
+
+      /* ---- Fall detection: disarm and stay disarmed until the button is pressed ---- */
+      uint8_t fallen = (fabsf(g_tilt.angle - SETPOINT_DEG) > FALL_LIMIT_DEG);
+      if (fallen) g_armed = 0;
+
+      /* ---- Control ---- */
+      if (g_armed) {
+          g_out = CONTROL_SIGN * PID_Update(&g_pid, SETPOINT_DEG,
+                                            g_tilt.angle, g_tilt.rate, dt);
+          Motor_A_Set((int16_t)g_out);   /* PID_Update clamps to +/-PWM_MAX first */
+          Motor_B_Set((int16_t)g_out);
+      } else {
+          g_out = 0.0f;
+          Motors_Stop();
+      }
+      HAL_GPIO_WritePin(LED_ARMED_GPIO_Port, LED_ARMED_Pin,
+                        g_armed ? GPIO_PIN_SET : GPIO_PIN_RESET);
+      HAL_GPIO_WritePin(LED_FALL_GPIO_Port, LED_FALL_Pin,
+                        fallen ? GPIO_PIN_SET : GPIO_PIN_RESET);
 
       /* Angle telemetry, about 10 Hz. */
       /* stats_count starts half a telemetry period in, so the two lines are never sent
@@ -214,8 +275,9 @@ int main(void)
       tel_count += n;
       if (tel_count >= TELEMETRY_DIV) {
           tel_count = 0;
-          sprintf(g_msg, "%lu,%.2f,%.2f\r\n",
-                  (unsigned long)HAL_GetTick(), g_tilt.angle, g_tilt.rate);
+          sprintf(g_msg, "%lu,%.2f,%.2f,%.1f,%u\r\n",
+                  (unsigned long)HAL_GetTick(), g_tilt.angle, g_tilt.rate,
+                  g_out, (unsigned)g_armed);
           uart_print(g_msg);
       }
 

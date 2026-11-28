@@ -53,8 +53,10 @@ HAL_StatusTypeDef Tilt_Update(Tilt *t, I2C_HandleTypeDef *hi2c, float dt)
     /* Gyro sign: not negated. In the Phase 3 logs (control/) the gyro-only angle and the
        accelerometer angle move in the same direction with this sign; the run logged with
        the rate negated ("(-ve gyrorate)tilt_log.csv") shows them moving opposite ways.
-       This holds for the Phase 3 sensor orientation and must be re-checked once the IMU
-       is mounted on the chassis. */
+       Axis on the chassis (28 Nov 2026, p4-tilt-axes.csv + video): a Y-axis build
+       (atan2(-ax, az), +gy) read about 0 deg for a forward/back tip about the axle and
+       -35 deg for a sideways tip, so the axle-pitch axis is sensor X. This X mapping is
+       the correct one for the as-built mount. */
     t->rate = ((float)r.gx - t->gyro_bias) / GYRO_LSB_PER_DPS;
 
     float alpha = expf(-dt / TILT_TAU_S);

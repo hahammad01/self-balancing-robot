@@ -33,9 +33,11 @@
 
 1. **Battery protection and charging.** Resolved 21 Nov 2026: the pack has a protection board and
    is charged with a matching charger. Label and board photos to be added.
-2. **Power switch.** A physical slide/rocker switch to cut battery power (separate from the tactile button).
-3. **Bulk capacitor.** ~470–1000 µF electrolytic across the TB6612 motor supply rail (VM) to absorb
-   current spikes during the frequent direction reversals a balancer makes (prevents brownout resets).
+2. **Bulk capacitor.** Resolved: an electrolytic is fitted across the TB6612 motor supply rail (VM),
+   in place since the Phase 4 re-run of 23 Nov 2026. At full power on the chassis the no-load speed
+   held flat at 4230–4240 counts/s for 2 s with no brownout (`control/p4-motor-test.csv`, step 7).
+3. **Power switch.** Still open. A physical slide/rocker switch to cut battery power (separate from
+   the tactile button). Until it is fitted, the battery connector is the only way to cut power.
 4. **Motor current check.** Confirm motor stall current vs TB6612FNG limits (1.2 A average /
    3.2 A peak per channel, TB6612FNG datasheet). If stall exceeds the peak, the driver is undersized.
 5. Optional: inline fuse / XT60 connector on the battery.

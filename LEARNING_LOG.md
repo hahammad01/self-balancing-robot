@@ -353,6 +353,72 @@ go off on release; red stays off.
 **Open:**
 - Phase 5: motor and encoder signs on the chassis.
 
+---
+
+## 2026-11-28 → 2026-11-29 — Phase 5: assembly, chassis checks and the first closed loop
+
+**Did:**
+- Assembled the chassis: Discovery board on the top deck, 3S pack on the middle deck, breadboard on
+  the lower deck, both geared motors with encoders on the axle. Photo:
+  `media/phase05-assembled-robot.jpg`.
+- Identified the tilt axis by tipping the robot and logging both candidate mappings
+  (`p4-tilt-axes-x.csv`, `p4-tilt-axes.csv`).
+- Added `motor_test.c`, a 7-step open-loop motor and encoder test stepped with B1, and ran it on the
+  chassis (`p4-motor-test.csv`).
+- Set the control sign, took a setpoint, and ran the first closed-loop balance attempts at Kp 40
+  with Kd 0 and 0.8.
+- Added a stillness check to the gyro calibration.
+
+**Learned (the why):**
+- The Y-axis mapping I tried first had been worked out from a photograph of how the module sits on
+  the deck, and it was wrong: it read −35° for a sideways tip and under 5° for the tip about the
+  axle. Tipping the robot and logging both mappings settled it. A photograph is not a measurement.
+- My first instinct on the control sign was backwards. I thought the wheels should drive opposite to
+  the lean. They have to drive *toward* it, so the base goes under the centre of mass — the same
+  as balancing a broom on a palm. What made it concrete was watching the top edge of
+  the wheel rather than the bottom: the top of a rolling wheel moves the way the robot travels.
+- An encoder count cannot verify a motor's drive sign on its own, because the count is the product
+  of the drive polarity and the encoder polarity. Both wheels turning the same way by eye while
+  encoder B counts negative is a consistent result, not a fault.
+- The complementary filter's time constant turns a gyro bias error into a steady angle error of
+  roughly (bias error in deg/s) × τ. That is why a calibration taken while the robot is moving
+  does not just add noise, it leans the robot for the whole run.
+- The calibration accumulators were switched to `double` on the assumption that a `float` sum of
+  squares (about 1.8e8) would lose the variance. An offline check with simulated samples at the
+  logged biases says otherwise: `float` and `double` agree to within 0.005 deg/s. The `double` stays
+  as margin, but the reason given for it was wrong, and it was asserted without being tested.
+
+**Broke / debugged:**
+- Seven logged boots printed an X-axis `gyro_bias`. Five fall between −375.8 and −230.6 LSB; the
+  other two, +238.2 and −649.9, both followed the robot being handled during the boot. The +238.2
+  run (`p4-kp40.csv`) has an armed rate mean of −5.40 deg/s where it should be near zero, and the
+  robot visibly balanced about a leaning position. I added the stillness check for this, but it has not fired on hardware yet —
+  every log in this commit predates it.
+- `p4-setpoint.csv` starts with a 113.7 kB block of corrupted bytes in the first 2.6 s of the
+  capture. I have not worked out what caused it. The boot line survived at the end of the block
+  (`gyro_bias=-295.3 LSB`), but the NUL bytes make `grep` treat the file as binary, so a plain text
+  search does not find it.
+- Neither Kd log contains a boot line, because I started the logger after the board had booted. I
+  recovered the gains by least-squares fit of `out = Kp(angle − SP) + Kd·rate`, which returns
+  Kp 40.00 / Kd 0.000 and Kp 40.00 / Kd 0.800 with a residual RMS of 0.1 counts. It worked, but it
+  only worked because the control law is simple. Start the logger before pressing reset.
+- An accidental press of B2 (reset) mid-run put a second boot inside `p4-sign-kp40-neg.csv`.
+
+**Open questions:**
+- Kp 40 keeps the robot up but it rocks continuously at roughly 0.3 Hz and will not settle. Kd 0.8
+  did not reduce the rocking (angle SD 5.04 → 5.17 deg). Working the derivative term out at the
+  frequency of the rocking rather than from its RMS, Kd 0.8 is worth under 4 % of the proportional
+  term there and Kd 2.0 would be about 9 %, while the rate signal is mostly broadband content that
+  the derivative term would push straight into the motors. So I am not convinced the rocking is an
+  under-damped angle loop at all.
+- The output never reaches its clamp (peak 643 of 999), so the loop is not short of authority.
+- Candidates I cannot separate yet: an unstabilised wheel position mode, accelerometer feedthrough
+  through the 0.75 s filter, and the 60/50-count motor deadband that the output sits inside for
+  about 16 % of samples. The telemetry has no wheel travel in it, which is what would tell them
+  apart. That is the next change.
+
+**Commit:** Phase 5: chassis verification, control sign, first closed-loop runs, calibration guard.
+
 <!--
 Template for each entry:
 

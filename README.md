@@ -3,9 +3,8 @@
 Development of a two-wheeled self-balancing robot on an STM32F407 Discovery board.
 
 **Current state:** IMU acquisition, tilt estimation (complementary and Kalman filters) and
-open-loop motor and encoder bring-up are done and documented with logged data. The Phase 5
-firmware runs the tilt filter on a 200 Hz timer tick. The robot is not yet assembled and no
-controller is running.
+open-loop motor and encoder bring-up are done and documented with logged data. The robot is
+assembled and the PID loop is being tuned; it does not balance yet.
 
 **Plan:** PID balance, then an LQR controller designed from a measured model of the robot,
 compared with cascade PID under one written test protocol.
@@ -20,7 +19,7 @@ compared with cascade PID under one written test protocol.
 | 2 | Read the IMU (I2C → MPU6500, raw data over UART) | ✅ done |
 | 3 | Tilt estimation (complementary filter → Kalman), logged + plotted | ✅ done |
 | 4 | Drive a motor (PWM + TB6612, read its encoder), open-loop verify; motor A only | ✅ done |
-| 5 | Second motor + close the loop: PID on a fixed-rate timer tick; first balance | 🟡 in progress: both motors and encoders wired (signs not yet verified); IMU driver and tilt filter on the 200 Hz tick, measured at 199.89 Hz against the PC clock with 0 missed ticks; PID not written; robot not assembled |
+| 5 | Second motor + close the loop: PID on a fixed-rate timer tick; first balance | 🟡 in progress: robot assembled, PID running; stays up but does not settle yet |
 | 6 | Add outer velocity loop + LQR; **PID vs LQR comparison** | ⬜ not started |
 | 7 | Document: report, plots, wiring diagram, demo GIF | ⬜ not started |
 
@@ -35,7 +34,7 @@ Each folder is a complete STM32CubeIDE project (STM32CubeMX 6.18.1, STM32Cube FW
 | [`firmware/phase01_blink`](firmware/phase01_blink) | 1 | Holding the user button (PA0) lights the green, orange and blue LEDs. The September version never configured PA0 or PD13 and lit nothing; fixed and tested 23 Nov ([record](docs/phase-01-record.md)). The first step of this phase, a 1 Hz blink, was replaced by this code. |
 | [`firmware/phase02_imu`](firmware/phase02_imu) | 2 + 3 | Reads the IMU over I2C, runs a complementary filter and a 2-state Kalman filter, and streams `time, accel, gyro-only, complementary, kalman` as CSV over UART. Phase 3 was built inside the Phase 2 project. |
 | [`firmware/phase04_motors`](firmware/phase04_motors) | 4 | 25 kHz PWM into a TB6612FNG, TIM3 hardware quadrature decoding. Forward/reverse test at 30 % duty printing `time_ms,dir,cmd,count,delta` about every 200 ms (the September version printed only the running count). |
-| [`firmware/phase05_balance`](firmware/phase05_balance) | 5 (in progress) | 168 MHz clock, 21 kHz PWM on both motors, TIM2/TIM3 encoders, TIM6 200 Hz tick. `mpu6500.c` sets the sensor's ranges and low-pass filters and reads all six axes in one burst; `tilt.c` calibrates the gyro bias (failing if too few reads succeed) and runs a complementary filter with a 0.75 s time constant. The tick interrupt only counts; `main.c` processes pending ticks, counts missed ones, streams `time, angle, rate` at about 10 Hz and timing statistics once per second. Motors stay stopped; IMU failures and fault handlers put the motor driver in standby. |
+| [`firmware/phase05_balance`](firmware/phase05_balance) | 5 (in progress) | 168 MHz clock, 21 kHz PWM on both motors, TIM2/TIM3 encoders, TIM6 200 Hz tick. MPU6500 driver, complementary filter (0.75 s), gyro calibration that retries if the robot moves. PID with arm button and 45° fall cut-out; streams `time, angle, rate, out_pwm, armed` at about 10 Hz. `motor_test.c` is an open-loop motor/encoder test, off by default. |
 
 ## Hardware
 
@@ -53,7 +52,6 @@ Full bill of materials and open items: [`docs/hardware-inventory.md`](docs/hardw
 
 ```
 docs/             phase records (what was built, measured and found), hardware inventory
-docs/      step-by-step build in each phase
 firmware/         STM32CubeIDE projects (see the table above)
 control/          logged runs, plots, analysis scripts (index: control/README.md)
 media/            bench photos
@@ -77,11 +75,9 @@ a logged re-run (11.6 V, no load, 7 runs each way) gave +243.5 counts per interv
 following the command every time. The September figures (+245 / -244, read off the terminal) agree
 within 1 %.
 
-**Phase 5: in progress** ([record](docs/phase-05-record.md)). The 200 Hz loop measured against the PC clock over 64 s:
-199.89 Hz, 0 missed ticks, longest pass 2.4 ms of the 5 ms tick with telemetry on. The
-motor sign convention (`MOTOR_A_SIGN = +1`, `MOTOR_B_SIGN = -1`) is not yet verified: an encoder
-count shows the product of a motor's drive and encoder polarities, so the drive signs will be set by
-watching the wheels on the assembled chassis.
+**Phase 5: in progress** ([record](docs/phase-05-record.md)). 200 Hz loop: 199.89 Hz against the
+PC clock, 0 missed ticks. Motor signs, tilt axis and control sign checked on the chassis. At Kp 40
+the robot stays up but rocks (angle SD about 5°); Kd 0.8 made no difference.
 
 _(Step-response and disturbance-rejection plots, settling time, overshoot, control-loop rate and
 the demo GIF land here as Phases 5–7 complete.)_
@@ -91,3 +87,7 @@ the demo GIF land here as Phases 5–7 complete.)_
 | Phase 2 — raw IMU stream | Phase 4 — motor A encoder test | Phase 5 — two-motor wiring |
 |---|---|---|
 | ![Phase 2](media/phase02-imu-raw-stream.jpg) | ![Phase 4](media/phase04-motor-a-encoder-test.jpg) | ![Phase 5](media/phase05-two-motor-bench-wiring.jpg) |
+
+Phase 5 — assembled robot:
+
+![Phase 5 assembled](media/phase05-assembled-robot.jpg)

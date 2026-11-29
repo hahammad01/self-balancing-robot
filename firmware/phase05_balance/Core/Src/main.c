@@ -49,14 +49,14 @@
 #define STATS_DIV          200U                  /* stats line every 200 ticks    */
 #define IMU_FAIL_LIMIT     5U                    /* consecutive failed reads      */
 
-/* ---- Balance control (Part 4) ---- */
-#define CONTROL_SIGN       (+1.0f)  /* set by the 4.4 sign check: +1 or -1            */
-#define SETPOINT_DEG       0.0f     /* balance angle, found in 4.5 step 1             */
+/* ---- Balance control (see docs/phase-05-record.md) ---- */
+#define CONTROL_SIGN       (-1.0f)  /* loop polarity, set by the control-sign check   */
+#define SETPOINT_DEG       (-0.7f)  /* balance angle, hand-held average (provisional) */
 #define FALL_LIMIT_DEG     45.0f    /* |angle - setpoint| beyond this: fallen, disarm */
 #define ARM_WINDOW_DEG     5.0f     /* arming allowed only this close to the setpoint */
 #define KP                 40.0f     /* PWM counts per deg                             */
 #define KI                 0.0f     /* PWM counts per (deg x s)                       */
-#define KD                 0.0f     /* PWM counts per (deg/s)                         */
+#define KD                 0.8f     /* PWM counts per (deg/s)                         */
 #define I_LIMIT            300.0f   /* |integral term|, PWM counts (30 % duty)        */
 #define BTN_LOCKOUT_TICKS  60U      /* 300 ms: ignore contact bounce after a press    */
 /* USER CODE END PD */
@@ -183,15 +183,23 @@ int main(void)
       sprintf(g_msg, "# IMU init failed (WHO_AM_I=0x%02X)\r\n", who);
       halt_with_blink(g_msg);
   }
-  if (Tilt_Calibrate(&g_tilt, &hi2c1) != HAL_OK) {    /* robot must be still */
+  /* Calibrate only while the robot is still: Tilt_Calibrate returns HAL_BUSY if it moved,
+     and the loop retries (orange LED stays on) until 2 s of stillness are captured. */
+  HAL_StatusTypeDef cal;
+  while ((cal = Tilt_Calibrate(&g_tilt, &hi2c1)) == HAL_BUSY) {
+      sprintf(g_msg, "# calibration: robot moved (gyro sd %.2f deg/s, tilt change %.1f deg) - hold still, retrying\r\n",
+              g_tilt.cal_sd_dps, g_tilt.cal_tilt_deg);
+      uart_print(g_msg);
+  }
+  if (cal != HAL_OK) {
       sprintf(g_msg, "# gyro calibration failed: %lu of %lu reads valid\r\n",
               (unsigned long)g_tilt.cal_valid, (unsigned long)TILT_CAL_SAMPLES);
       halt_with_blink(g_msg);
   }
   HAL_GPIO_WritePin(LED_CAL_GPIO_Port, LED_CAL_Pin, GPIO_PIN_RESET);
 
-  sprintf(g_msg, "# WHO_AM_I=0x%02X gyro_bias=%.1f LSB (%lu valid) tau=%.2f s\r\n",
-          who, g_tilt.gyro_bias, (unsigned long)g_tilt.cal_valid, TILT_TAU_S);
+  sprintf(g_msg, "# WHO_AM_I=0x%02X gyro_bias=%.1f LSB sd=%.2f deg/s (%lu valid) tau=%.2f s\r\n",
+          who, g_tilt.gyro_bias, g_tilt.cal_sd_dps, (unsigned long)g_tilt.cal_valid, TILT_TAU_S);
   uart_print(g_msg);
   PID_Init(&g_pid, KP, KI, KD, I_LIMIT, (float)PWM_MAX);
   sprintf(g_msg, "# KP=%.2f KI=%.2f KD=%.3f SP=%.2f SIGN=%+.0f I_LIM=%.0f\r\n",

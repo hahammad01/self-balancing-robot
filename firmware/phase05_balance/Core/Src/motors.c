@@ -7,10 +7,15 @@
  * wheels in opposite directions relative to the robot. One motor is negated so
  * that a positive command means "robot forward" for both.
  *
- * NOT YET VERIFIED on the chassis. Set each sign by commanding a small positive
- * value with the wheels off the ground and watching which way that wheel turns;
- * only then set the encoder signs. An encoder count alone cannot verify these,
- * because it shows the product of the drive and encoder polarities.
+ * An encoder count alone cannot set these signs, because it shows the product of
+ * the drive and encoder polarities. The signs below were set by commanding each
+ * motor on its own with the wheels off the ground and watching which way the
+ * wheel turned, with the encoder counts logged alongside.
+ *
+ * Verified on the chassis 28 Nov 2026 (control/p4-motor-test.csv): at +300 on both
+ * motors the wheels turn the same way by eye while encoder A reads +1199 counts/s
+ * and encoder B -1188 counts/s, so encoder B's negative count is its own polarity,
+ * not the motor's. Deadband from the same run: A turns from 60 counts, B from 50.
  * -------------------------------------------------------------------------*/
 #define MOTOR_A_SIGN  (+1)
 #define MOTOR_B_SIGN  (-1)

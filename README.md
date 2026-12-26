@@ -3,11 +3,11 @@
 Development of a two-wheeled self-balancing robot on an STM32F407 Discovery board.
 
 **Current state:** IMU acquisition, tilt estimation (complementary and Kalman filters) and
-open-loop motor and encoder bring-up are done and documented with logged data. The robot is
-assembled and the PID loop is being tuned; it does not balance yet.
+motor and encoder bring-up are done and documented with logged data. The assembled robot balances
+hands-off with its USB and serial cables attached (5 of 5 test runs); it has not run untethered yet.
 
-**Plan:** PID balance, then an LQR controller designed from a measured model of the robot,
-compared with cascade PID under one written test protocol.
+**Plan:** untethered runs, then an LQR controller designed from a measured model of the robot,
+compared with the hand-tuned controller under one written test protocol.
 
 ---
 
@@ -19,8 +19,8 @@ compared with cascade PID under one written test protocol.
 | 2 | Read the IMU (I2C → MPU6500, raw data over UART) | ✅ done |
 | 3 | Tilt estimation (complementary filter → Kalman), logged + plotted | ✅ done |
 | 4 | Drive a motor (PWM + TB6612, read its encoder), open-loop verify; motor A only | ✅ done |
-| 5 | Second motor + close the loop: PID on a fixed-rate timer tick; first balance | 🟡 in progress: robot assembled, PID running; stays up but does not settle yet |
-| 6 | Add outer velocity loop + LQR; **PID vs LQR comparison** | ⬜ not started |
+| 5 | Second motor + close the loop: PID on a fixed-rate timer tick; first balance | 🟡 balances hands-off with cables attached, 5 of 5 runs; untethered run, power switch and stall-current check open |
+| 6 | LQR from a measured model; **comparison with the hand-tuned controller** | ⬜ not started |
 | 7 | Document: report, plots, wiring diagram, demo GIF | ⬜ not started |
 
 ---
@@ -34,7 +34,7 @@ Each folder is a complete STM32CubeIDE project (STM32CubeMX 6.18.1, STM32Cube FW
 | [`firmware/phase01_blink`](firmware/phase01_blink) | 1 | Holding the user button (PA0) lights the green, orange and blue LEDs. The September version never configured PA0 or PD13 and lit nothing; fixed and tested 23 Nov ([record](docs/phase-01-record.md)). The first step of this phase, a 1 Hz blink, was replaced by this code. |
 | [`firmware/phase02_imu`](firmware/phase02_imu) | 2 + 3 | Reads the IMU over I2C, runs a complementary filter and a 2-state Kalman filter, and streams `time, accel, gyro-only, complementary, kalman` as CSV over UART. Phase 3 was built inside the Phase 2 project. |
 | [`firmware/phase04_motors`](firmware/phase04_motors) | 4 | 25 kHz PWM into a TB6612FNG, TIM3 hardware quadrature decoding. Forward/reverse test at 30 % duty printing `time_ms,dir,cmd,count,delta` about every 200 ms (the September version printed only the running count). |
-| [`firmware/phase05_balance`](firmware/phase05_balance) | 5 (in progress) | 168 MHz clock, 21 kHz PWM on both motors, TIM2/TIM3 encoders, TIM6 200 Hz tick. MPU6500 driver, complementary filter (0.75 s), gyro calibration that retries if the robot moves. PID with arm button and 45° fall cut-out; streams `time, angle, rate, out_pwm, armed` at about 10 Hz. `motor_test.c` is an open-loop motor/encoder test, off by default. |
+| [`firmware/phase05_balance`](firmware/phase05_balance) | 5 (in progress) | 168 MHz clock, 21 kHz PWM on both motors, TIM2/TIM3 encoders, TIM6 200 Hz tick. MPU6500 driver, complementary filter (0.75 s), gyro calibration that retries if the robot moves. Feedback on angle, gyro rate, wheel speed and wheel travel; arm button; cut-outs for fall, wheel speed and travel; watchdog. Streams telemetry at 20 Hz and prints a 200 Hz recording of the last 20 s after disarming. `motor_test.c` is an open-loop motor/encoder test, off by default. |
 
 ## Hardware
 
@@ -75,9 +75,11 @@ a logged re-run (11.6 V, no load, 7 runs each way) gave +243.5 counts per interv
 following the command every time. The September figures (+245 / -244, read off the terminal) agree
 within 1 %.
 
-**Phase 5: in progress** ([record](docs/phase-05-record.md)). 200 Hz loop: 199.89 Hz against the
-PC clock, 0 missed ticks. Motor signs, tilt axis and control sign checked on the chassis. At Kp 40
-the robot stays up but rocks (angle SD about 5°); Kd 0.8 made no difference.
+**Phase 5: balancing, cables attached** ([record](docs/phase-05-record.md)). 200 Hz loop, 0 missed
+ticks. Angle-only PID never kept the robot up on its own; adding wheel-speed and wheel-travel
+feedback did. Balance test at 11.6 V: 5 of 5 hands-off runs, each about 35 s, within about 11 cm of
+the start. Longest logged run: 225 s. It recovered from 5 of 5 finger pushes in one direction; the
+other direction is not logged yet. It still rocks slowly by about 1° and its heading drifts.
 
 _(Step-response and disturbance-rejection plots, settling time, overshoot, control-loop rate and
 the demo GIF land here as Phases 5–7 complete.)_

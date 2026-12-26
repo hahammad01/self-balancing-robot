@@ -31,6 +31,9 @@
 #include "mpu6500.h"
 #include "tilt.h"
 #include "pid.h"
+#include "wheels.h"
+#include "recorder.h"
+#include "watchdog.h"
 #include "motor_test.h"
 #include <math.h>
 /* USER CODE END Includes */
@@ -45,20 +48,33 @@
 #define MOTOR_TEST         0     /* 1 = run the motor test only; 0 = normal balance firmware */
 #define TICK_HZ            200U                  /* TIM6 update rate              */
 #define TICK_DT_S          (1.0f / TICK_HZ)      /* nominal tick period, 5 ms     */
-#define TELEMETRY_DIV      20U                   /* angle line every 20 ticks     */
+#define TELEMETRY_DIV      10U                   /* angle line every 10 ticks     */
 #define STATS_DIV          200U                  /* stats line every 200 ticks    */
 #define IMU_FAIL_LIMIT     5U                    /* consecutive failed reads      */
 
 /* ---- Balance control (see docs/phase-05-record.md) ---- */
 #define CONTROL_SIGN       (-1.0f)  /* loop polarity, set by the control-sign check   */
-#define SETPOINT_DEG       (-0.7f)  /* balance angle, hand-held average (provisional) */
+#define SETPOINT_DEG       (0.15f)  /* balance angle, from control/p4-kx004-1.csv     */
 #define FALL_LIMIT_DEG     45.0f    /* |angle - setpoint| beyond this: fallen, disarm */
 #define ARM_WINDOW_DEG     5.0f     /* arming allowed only this close to the setpoint */
-#define KP                 40.0f     /* PWM counts per deg                             */
+#define KP                 40.0f    /* PWM counts per deg                             */
 #define KI                 0.0f     /* PWM counts per (deg x s)                       */
-#define KD                 0.8f     /* PWM counts per (deg/s)                         */
+#define KD                 2.0f     /* PWM counts per (deg/s)                         */
+#define KV                 0.32f    /* PWM counts per (encoder count/s), wheel speed  */
+#define KX                 0.04f    /* PWM counts per encoder count, wheel travel     */
 #define I_LIMIT            300.0f   /* |integral term|, PWM counts (30 % duty)        */
+#define KX_LIMIT           300.0f   /* |position term|, PWM counts                    */
 #define BTN_LOCKOUT_TICKS  60U      /* 300 ms: ignore contact bounce after a press    */
+
+/* ---- Cut-outs, besides the fall limit ---- */
+#define SPEED_LIMIT_CPS    3300.0f  /* wheels faster than this ...                    */
+#define SPEED_LIMIT_TICKS  50U      /* ... for 250 ms: run-away, disarm               */
+#define TRAVEL_LIMIT       6500     /* counts, about 1.5 m from the arming point      */
+
+/* ---- Tests, 0 = off ---- */
+#define STEP_TEST_PWM      0        /* wheels lifted: +/- this command, 1 s each, no control */
+#define POS_STEP_COUNTS    0        /* position reference step, counts (test: 2000)   */
+#define POS_STEP_AT_TICKS  1000U    /* 5 s after arming                               */
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -86,6 +102,11 @@ uint32_t g_loop_max_cyc  = 0;   /* longest pass including UART output, CPU cycle
 PID      g_pid;
 uint8_t  g_armed = 0;           /* 1 = motors driven by the PID                    */
 float    g_out   = 0.0f;        /* last motor command, PWM counts                  */
+Wheels   g_wheels;              /* travel since arming and wheel speed             */
+uint32_t g_arm_ticks  = 0;      /* ticks since arming                              */
+const char *g_disarm_reason = NULL;   /* set on disarming, cleared once printed    */
+const char *g_last_reason   = "none"; /* kept, for printing a recording again      */
+uint32_t g_gain_lines = 0;      /* settings lines still to print, 3..1             */
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -93,6 +114,9 @@ void SystemClock_Config(void);
 /* USER CODE BEGIN PFP */
 static void uart_print(const char *s);
 static void halt_with_blink(const char *reason);
+static void disarm(const char *reason);
+static float clampf(float x, float lim);
+static void print_settings(uint32_t which);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -118,8 +142,42 @@ static void halt_with_blink(const char *reason)
     uart_print(reason);
     while (1) {
         HAL_GPIO_TogglePin(LED_FALL_GPIO_Port, LED_FALL_Pin);
-        HAL_Delay(100);
+        for (int i = 0; i < 5; i++) {      /* 100 ms, refreshing the watchdog */
+            HAL_Delay(20);
+            Watchdog_Kick();
+        }
     }
+}
+
+/* Motors off, start printing the recording, remember why. */
+static void disarm(const char *reason)
+{
+    g_armed = 0;
+    g_disarm_reason = reason;
+    g_last_reason   = reason;
+    Rec_StartDump();
+}
+
+/* The constants this firmware was built with, in three lines short enough to be sent in
+   one 5 ms tick each. which = 3, 2, 1. */
+static void print_settings(uint32_t which)
+{
+    if (which == 3U)
+        snprintf(g_msg, sizeof g_msg, "# KP=%.2f KI=%.2f KD=%.3f KV=%.3f\r\n", KP, KI, KD, KV);
+    else if (which == 2U)
+        snprintf(g_msg, sizeof g_msg, "# KX=%.4f SP=%.2f POS_STEP=%d\r\n",
+                 KX, SETPOINT_DEG, (int)POS_STEP_COUNTS);
+    else
+        snprintf(g_msg, sizeof g_msg, "# SIGN=%+.0f STEP_TEST=%d I_LIM=%.0f X_LIM=%.0f\r\n",
+                 CONTROL_SIGN, (int)STEP_TEST_PWM, I_LIMIT, KX_LIMIT);
+    uart_print(g_msg);
+}
+
+static float clampf(float x, float lim)
+{
+    if (x >  lim) return  lim;
+    if (x < -lim) return -lim;
+    return x;
 }
 
 /* DWT cycle counter, used to time the loop body (168 cycles = 1 us at 168 MHz). */
@@ -175,6 +233,8 @@ int main(void)
   Motor_Test_Run();                 /* never returns */
 #endif
   cycle_counter_init();
+  if (Watchdog_CausedReset())
+      uart_print("# RESET BY WATCHDOG: the main loop had stopped\r\n");
 
   /* IMU bring-up: orange LED on until calibration is done. */
   HAL_GPIO_WritePin(LED_CAL_GPIO_Port, LED_CAL_Pin, GPIO_PIN_SET);
@@ -202,11 +262,14 @@ int main(void)
           who, g_tilt.gyro_bias, g_tilt.cal_sd_dps, (unsigned long)g_tilt.cal_valid, TILT_TAU_S);
   uart_print(g_msg);
   PID_Init(&g_pid, KP, KI, KD, I_LIMIT, (float)PWM_MAX);
-  sprintf(g_msg, "# KP=%.2f KI=%.2f KD=%.3f SP=%.2f SIGN=%+.0f I_LIM=%.0f\r\n",
-          KP, KI, KD, SETPOINT_DEG, CONTROL_SIGN, I_LIMIT);
-  uart_print(g_msg);
-  uart_print("# time_ms,angle_deg,rate_dps,out_pwm,armed\r\n");
+  for (uint32_t k = 3; k > 0U; k--)
+      print_settings(k);
+  uart_print("# time_ms,angle_deg,rate_dps,out_pwm,armed,travel_counts\r\n");
+  uart_print("# recording: R,index,angle_deg,rate_dps,out_pwm,travel_counts (200 Hz)\r\n");
   uart_print("# stats: #S,ticks_total,ticks_missed,work_max_us,loop_max_us,imu_read_errors\r\n");
+
+  Wheels_Init(&g_wheels);
+  Watchdog_Start();
 
   /* Start the 200 Hz tick last, once everything else is ready. */
   HAL_TIM_Base_Start_IT(&htim6);
@@ -227,6 +290,7 @@ int main(void)
       if (n == 0)
           continue;
 
+      Watchdog_Kick();
       uint32_t t_start = DWT->CYCCNT;
       g_ticks_missed += n - 1;          /* n > 1 means the loop fell behind */
       g_ticks_total  += n;
@@ -239,34 +303,70 @@ int main(void)
       } else if (++imu_fail_run >= IMU_FAIL_LIMIT) {
           halt_with_blink("# IMU: 5 consecutive failed reads\r\n");
       }
+      Wheels_Update(&g_wheels, dt);
       uint32_t work = DWT->CYCCNT - t_start;
       if (work > g_work_max_cyc) g_work_max_cyc = work;
 
       /* ---- Arm / disarm: B1 (PA0, active high), rising edge, with a lockout ---- */
       static uint8_t  btn_prev = 0;
       static uint32_t btn_last = 0;
+      static uint32_t fast_ticks = 0;
       uint8_t btn = (HAL_GPIO_ReadPin(BTN_ARM_GPIO_Port, BTN_ARM_Pin) == GPIO_PIN_SET);
       if (btn && !btn_prev && (g_ticks_total - btn_last) >= BTN_LOCKOUT_TICKS) {
           btn_last = g_ticks_total;
           if (g_armed) {
-              g_armed = 0;                                 /* disarming always allowed */
+              disarm("button");                            /* disarming always allowed */
+          } else if (Rec_Dumping()) {
+              Rec_CancelDump();                            /* this press only stops the printout */
           } else if (fabsf(g_tilt.angle - SETPOINT_DEG) < ARM_WINDOW_DEG) {
               PID_Reset(&g_pid);
+              Wheels_ZeroTravel(&g_wheels);
+              Rec_Start();
+              g_arm_ticks = 0;
+              fast_ticks  = 0;
               g_armed = 1;                                 /* arm only near upright    */
+          } else {
+              /* Too far from upright to arm: print the last recording again, with its settings.
+                 Used after an untethered run, once the serial link is back. */
+              g_gain_lines    = 3;
+              g_disarm_reason = g_last_reason;
+              Rec_StartDump();
           }
       }
       btn_prev = btn;
 
-      /* ---- Fall detection: disarm and stay disarmed until the button is pressed ---- */
+      /* ---- Cut-outs: each one disarms, and only the button can arm again ---- */
+      const int32_t travel = Wheels_Travel(&g_wheels);
       uint8_t fallen = (fabsf(g_tilt.angle - SETPOINT_DEG) > FALL_LIMIT_DEG);
-      if (fallen) g_armed = 0;
+      if (g_armed) {
+          fast_ticks = (fabsf(g_wheels.speed_cps) > SPEED_LIMIT_CPS) ? fast_ticks + n : 0U;
+          if (fallen)
+              disarm("fall");
+          else if (fast_ticks >= SPEED_LIMIT_TICKS)
+              disarm("speed");
+          else if (travel > TRAVEL_LIMIT || travel < -TRAVEL_LIMIT)
+              disarm("travel");
+      }
 
       /* ---- Control ---- */
       if (g_armed) {
-          g_out = CONTROL_SIGN * PID_Update(&g_pid, SETPOINT_DEG,
-                                            g_tilt.angle, g_tilt.rate, dt);
-          Motor_A_Set((int16_t)g_out);   /* PID_Update clamps to +/-PWM_MAX first */
+          if (STEP_TEST_PWM != 0) {
+              g_out = ((g_arm_ticks / TICK_HZ) % 2U == 0U) ? (float)STEP_TEST_PWM
+                                                          : -(float)STEP_TEST_PWM;
+          } else {
+              /* Angle and rate from the PID, plus wheel speed and wheel position. All four
+                 terms are positive when the robot leans or moves in the + direction. */
+              const float x_ref = (g_arm_ticks >= POS_STEP_AT_TICKS) ? (float)POS_STEP_COUNTS : 0.0f;
+              g_out = CONTROL_SIGN * PID_Update(&g_pid, SETPOINT_DEG,
+                                                g_tilt.angle, g_tilt.rate, dt)
+                    + KV * g_wheels.speed_cps
+                    + clampf(KX * ((float)travel - x_ref), KX_LIMIT);
+          }
+          g_out = clampf(g_out, (float)PWM_MAX);           /* clamp before the cast */
+          Motor_A_Set((int16_t)g_out);
           Motor_B_Set((int16_t)g_out);
+          Rec_Push(g_tilt.angle, g_tilt.rate, g_out, travel);
+          g_arm_ticks += n;
       } else {
           g_out = 0.0f;
           Motors_Stop();
@@ -276,33 +376,40 @@ int main(void)
       HAL_GPIO_WritePin(LED_FALL_GPIO_Port, LED_FALL_Pin,
                         fallen ? GPIO_PIN_SET : GPIO_PIN_RESET);
 
-      /* Angle telemetry, about 10 Hz. */
-      /* stats_count starts half a telemetry period in, so the two lines are never sent
-         in the same pass: at 115200 baud the two lines together take about 4.5 ms of a 5 ms tick. */
-      static uint32_t tel_count = 0, stats_count = TELEMETRY_DIV / 2U;
-      tel_count += n;
-      if (tel_count >= TELEMETRY_DIV) {
-          tel_count = 0;
-          sprintf(g_msg, "%lu,%.2f,%.2f,%.1f,%u\r\n",
-                  (unsigned long)HAL_GetTick(), g_tilt.angle, g_tilt.rate,
-                  g_out, (unsigned)g_armed);
-          uart_print(g_msg);
-      }
-
-      /* Loop statistics, once per second. ticks_total is compared with the PC clock by
-         control/log_serial.py; this is the independent check of the 200 Hz rate. */
+      /* ---- Serial output: at most ONE line per pass ----
+         At 115200 baud a 45-character line takes 3.9 ms of the 5 ms tick, so two lines in
+         one pass would miss a tick. A line that has to wait goes out in a later pass. */
+      static uint32_t tel_count = 0, stats_count = 0;
+      tel_count   += n;
       stats_count += n;
-      if (stats_count >= STATS_DIV) {
+      if (g_gain_lines > 0U) {
+          print_settings(g_gain_lines);
+          g_gain_lines--;
+      } else if (g_disarm_reason != NULL) {
+          snprintf(g_msg, sizeof g_msg, "#D,%s,%ld\r\n", g_disarm_reason, (long)travel);
+          g_disarm_reason = NULL;
+          uart_print(g_msg);
+      } else if (stats_count >= STATS_DIV) {
+          /* Once per second. ticks_total is compared with the PC clock by
+             control/log_serial.py; this is the independent check of the 200 Hz rate. */
           stats_count = 0;
           uint32_t cyc_per_us = SystemCoreClock / 1000000U;
-          sprintf(g_msg, "#S,%lu,%lu,%lu,%lu,%lu\r\n",
-                  (unsigned long)g_ticks_total, (unsigned long)g_ticks_missed,
-                  (unsigned long)(g_work_max_cyc / cyc_per_us),
-                  (unsigned long)(g_loop_max_cyc / cyc_per_us),
-                  (unsigned long)g_tilt.read_errors);
+          snprintf(g_msg, sizeof g_msg, "#S,%lu,%lu,%lu,%lu,%lu\r\n",
+                   (unsigned long)g_ticks_total, (unsigned long)g_ticks_missed,
+                   (unsigned long)(g_work_max_cyc / cyc_per_us),
+                   (unsigned long)(g_loop_max_cyc / cyc_per_us),
+                   (unsigned long)g_tilt.read_errors);
           uart_print(g_msg);
           g_work_max_cyc = 0;
           g_loop_max_cyc = 0;
+      } else if (Rec_NextLine(g_msg, sizeof g_msg)) {
+          uart_print(g_msg);
+      } else if (tel_count >= TELEMETRY_DIV) {
+          tel_count = 0;
+          snprintf(g_msg, sizeof g_msg, "%lu,%.2f,%.2f,%.1f,%u,%ld\r\n",
+                   (unsigned long)HAL_GetTick(), g_tilt.angle, g_tilt.rate,
+                   g_out, (unsigned)g_armed, (long)travel);
+          uart_print(g_msg);
       }
 
       uint32_t loop = DWT->CYCCNT - t_start;

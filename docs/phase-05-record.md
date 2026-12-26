@@ -1,9 +1,9 @@
-# Phase 5 record: second motor, sensor, 200 Hz loop and PID (in progress)
+# Phase 5 record: second motor, sensor, 200 Hz loop and balance (in progress)
 
 **Started:** 2026-09-26. **Firmware:** [`firmware/phase05_balance`](../firmware/phase05_balance).
-**Learning log:** Phase 5 entries. **Status:** chassis assembled; the PID loop runs on the robot and
-keeps it upright for the length of a run, but it does not settle — a slow large-amplitude rocking
-remains. Kd tuning is unfinished and Ki has not been started.
+**Learning log:** Phase 5 entries. **Status:** the robot balances hands-off with its USB and serial
+cables attached: 5 of 5 runs on 27 Dec 2026. Not done: untethered run, push recovery in the second
+direction, full battery, heading control.
 
 ## Objective
 Run the IMU and tilt filter at a fixed 200 Hz rate with both motors and encoders available, then
@@ -31,7 +31,12 @@ close a PID loop on the assembled robot.
   negated); see "Tilt axis on the chassis" below.
 - **Calibration.** 2000 gyro samples at rest; the bias is averaged over the valid reads only, and
   calibration fails if fewer than 1900 succeed. A stillness check was added on 29 Nov (below).
-- **PID.** `error = SETPOINT_DEG - angle`; `PID = Kp x error + I - Kd x rate`, with the derivative
+- **Control law** (since 25 Dec 2026). `out = CONTROL_SIGN x PID + KV x wheel speed + KX x wheel
+  travel`, with the travel term clamped to +/-300 counts and the sum to +/-999. Final gains: Kp 40,
+  Ki 0, Kd 2.0, KV 0.32, KX 0.04, setpoint +0.15 deg. Wheel speed and travel are the mean of both
+  encoders (`wheels.c`); the speed has a 15 ms low-pass filter. The November runs used the PID term
+  alone.
+- **PID term.** `error = SETPOINT_DEG - angle`; `PID = Kp x error + I - Kd x rate`, with the derivative
   taken on the measured gyro rate rather than on the error, so a setpoint change cannot produce a
   derivative spike. The integral is clamped to +/-300 counts and the output to +/-999 counts before
   the cast to `int16_t`. `CONTROL_SIGN` multiplies the result and is the single constant that sets
@@ -43,23 +48,28 @@ close a PID loop on the assembled robot.
   (PD13) = calibrating.
 - **Failure handling.** IMU not found, calibration failure, or 5 consecutive failed reads: motor
   driver to standby, reason printed, red LED blinks. `Error_Handler` and `HardFault_Handler` set the
-  driver to standby first.
-- **Output.** `time_ms,angle_deg,rate_dps,out_pwm,armed` about every 100 ms; once per second a
+  driver to standby first. The motors are also disarmed if the wheels exceed 3300 counts/s for 250 ms
+  or the travel exceeds 6500 counts. An independent watchdog (`watchdog.c`, nominal 100 ms) resets the
+  chip if the main loop stops; it has not been triggered on purpose yet.
+- **Recorder** (`recorder.c`). While armed, every pass is stored in RAM; the last 20 s at 200 Hz are
+  printed after disarming.
+- **Output.** `time_ms,angle_deg,rate_dps,out_pwm,armed,travel_counts` every 50 ms (100 ms and no
+  travel column before 25 Dec); once per second a
   statistics line `#S,ticks_total,ticks_missed,work_max_us,loop_max_us,imu_read_errors`, timed with
   the DWT cycle counter. A boot line records the gains, setpoint, sign and integral limit, so a log
-  identifies the firmware it was recorded with. The two periodic lines are scheduled half a
-  telemetry period apart so they are not normally sent in the same pass.
+  identifies the firmware it was recorded with. At most one line is sent per pass.
 
 ## Verification
 | Check | Method | Status |
 |-------|--------|--------|
-| Firmware builds | CubeIDE from the repo path | built and flashed 29 Nov 2026 |
+| Firmware builds | CubeIDE from the repo path | built and flashed, last on 26 Dec 2026 |
 | Tick rate | `#S` tick totals against the PC clock: [`control/log_serial.py`](../control/log_serial.py) then [`control/loop_rate_check.py`](../control/loop_rate_check.py). The board's own `HAL_GetTick()` cannot be used: it runs from the same clock. | **199.89 Hz** over 64 s (-0.056 %), 23 Nov 2026 |
-| Missed deadlines, execution time | `ticks_missed`, `work_max_us`, `loop_max_us` | **0 missed** in every run; IMU read + filter max **400 us**; longest pass **3221 us** of the 5000 us tick with motors driven and telemetry on; 0 IMU read errors |
+| Missed deadlines, execution time | `ticks_missed`, `work_max_us`, `loop_max_us` | **0 missed** in every run; IMU read + filter max **402 us**; longest pass **4237 us** of the 5000 us tick with motors driven and telemetry on. IMU reads failed once, on 26 Dec (see below) |
 | Tilt axis on the chassis | Tip the assembled robot about the axle and sideways, compare the two candidate axis mappings | sensor **X** confirmed, 28 Nov |
 | Motor and encoder signs | Stepped open-loop test on the chassis, wheels watched by eye while the encoder counts are logged | `MOTOR_A_SIGN = +1`, `MOTOR_B_SIGN = -1` confirmed, 28 Nov |
 | Control sign | Robot held, wheels clear, viewed along the axle | `CONTROL_SIGN = -1`, 29 Nov |
-| Balance | Robot on the floor, tethered | **not achieved**: stays up, does not settle |
+| Balance | Robot on the floor, cables attached, five hands-off runs in a row | **5 of 5**, 27 Dec |
+| Push recovery | Five finger pushes on the top deck, one direction | **5 of 5**, 27 Dec; other direction not logged |
 
 ## Result: loop timing (23 Nov 2026)
 Log: [`control/phase05-loop-rate.csv`](../control/phase05-loop-rate.csv) (USB power, IMU and FTDI connected,
@@ -82,7 +92,8 @@ The -0.056 % rate error is the internal RC oscillator (HSI), which the board run
 it to +/-1 % at 25 deg C.
 
 With both motors driven and the five-column telemetry line, the longest pass rises to 3221 us
-(`control/p4-kp40-kd0.8.csv`), still inside the 5000 us tick, with 0 missed ticks in every logged run.
+(`control/p4-kp40-kd0.8.csv`). With the December firmware the longest pass in any log is 4237 us
+(`control/p4-push-1.csv`). Both are inside the 5000 us tick, with 0 missed ticks in every logged run.
 
 ## Tilt axis on the chassis (28 Nov 2026)
 The axis that measures pitch about the wheel axle was identified by tipping the assembled robot
@@ -150,7 +161,13 @@ is the wheel tops moving toward the lean, so the base is driven under the centre
 was judged by watching the top edge of the wheels, not the bottom.
 
 ## Result: closed-loop runs, Kp and Kd (29 Nov 2026)
-Robot on the floor, USB tethered, hand hovering. Neither of the two Kd logs contains a boot line
+
+> **Correction (27 Dec 2026).** This section used to say that the robot stayed up by itself in these
+> runs. It did not: it was being caught by hand and would otherwise have fallen. The angle figures
+> describe the robot and the hands together and do not compare the gains. The release test
+> of 25 Dec (below) shows what these gains do unaided: 10 falls out of 10.
+
+Robot on the floor, USB tethered, hands around the robot. Neither of the two Kd logs contains a boot line
 because the logger was started after the board had booted; the gains were instead recovered by
 least-squares fit of `out = Kp x (angle - SP) + Kd x rate` over the armed samples, which returns the
 `#define` values to within the printed resolution (residual RMS 0.1 counts in both files).
@@ -162,14 +179,14 @@ least-squares fit of `out = Kp x (angle - SP) + Kd x rate` over the armed sample
 | [`p4-kp40-kd0.8.csv`](../control/p4-kp40-kd0.8.csv) | Kp 40.00, Kd 0.800 | 36.1 s | -0.72 deg | 5.17 deg | -14.85 to +9.93 | -0.05 deg/s |
 
 `p4-kp40.csv` was recorded with a bad calibration (boot line `gyro_bias=238.2 LSB`, against -324.8
-measured at rest on 23 Nov). Its rate mean of -5.40 deg/s is the symptom: the robot stayed up for
+measured at rest on 23 Nov). Its rate mean of -5.40 deg/s is the symptom: the robot was kept upright for
 the run, so its true mean turn rate was near zero. Against the -230.6 to -375.8 LSB that the other
 X-axis boots read, a bias of +238.2 is 469-614 LSB too high, which reads 3.6-4.7 deg/s low at
 131 LSB per deg/s. The sign and the order of magnitude agree; the rest of the offset is not
 explained, since the true bias on the day is not known. The run is kept as the evidence for the
 calibration guard, not as a tuning result.
 
-In the two good-calibration runs the robot stayed up for the whole log but rocked continuously.
+In the two good-calibration runs the robot rocked continuously between the hands.
 Raising Kd from 0 to 0.8 did not reduce the rocking: angle SD went from 5.04 to 5.17 deg. The output
 never reached the +/-999 clamp in either run (largest magnitude 643 counts), so the loop was not
 running out of authority.
@@ -189,9 +206,88 @@ position mode (angle-only PD stabilises two of the four states), accelerometer f
 0.3 Hz the 0.75 s filter still takes about 60 % of the angle estimate from the accelerometer, which
 reads horizontal acceleration as tilt), and the 60/50-count motor deadband, which the output sits
 inside for 16-17 % of samples. Distinguishing them needs wheel travel in the telemetry, which the
-current firmware does not log.
+November firmware did not log. The December runs below support the first explanation: adding wheel
+speed and travel to the feedback is what made the robot balance. The other two may still contribute
+to the rocking that is left.
 
-## Calibration guard (29 Nov 2026, implemented, not yet exercised)
+## Result: release test, angle feedback only (25 Dec 2026)
+Log: [`control/p4-release-1.csv`](../control/p4-release-1.csv), Kp 40, Kd 0.8, KV 0, KX 0, 11.61 V.
+The robot was let go from its balance point and not caught: **10 falls out of 10**. From the last
+crossing of 2 deg to the first crossing of 6 deg took 0.35 to 0.45 s in the nine complete
+recordings. At about 7-10 deg every run shows a knock from outside, probably the cushion, so fall
+times beyond that point are not used.
+
+**Why angle feedback alone is not enough (calculated).** Above the deadband the motor speed follows
+the command at 4.42 counts/s per PWM count (`p4-motor-test.csv`). A constant lean therefore gives a
+constant wheel speed, not an acceleration, and only an accelerating base can push the robot back
+upright. Feeding wheel speed back with KV above 1 / 4.42 = 0.23 makes a constant lean speed the
+wheels up instead. Friction, filter lag and gear play are not in this estimate.
+
+## Result: wheel-speed and wheel-travel feedback (26 Dec 2026)
+Same robot, cables attached. Kd is 2.0 in every run.
+
+| Log | Kp | KV | KX | Setpoint | Outcome |
+|---|---|---|---|---|---|
+| [`p4-kv035-1.csv`](../control/p4-kv035-1.csv) | 80 | 0.35 | 0 | -0.7 | armed 54 s, but motionless at 64-69 s, so propped for part of it; the next two runs shook at 4-5 Hz and fell |
+| [`p4-kv025-1.csv`](../control/p4-kv025-1.csv) | 40 | 0.25 | 0 | -0.7 | no fast shaking; slow swing that grows until the robot reaches a cushion; armed 59, 56 and 85 s |
+| [`p4-kx004-1.csv`](../control/p4-kx004-1.csv) | 40 | 0.32 | 0.04 | -0.7 | **hands-off, 225 s**, still balancing when the log ended |
+| [`p4-sp015-1.csv`](../control/p4-sp015-1.csv) | 40 | 0.32 | 0.04 | +0.15 | **hands-off, 112 s**, still balancing when the log ended |
+
+The Kp 80 gains came from an offline simulation (not in this repo). The real robot has more delay in
+its drive than that model, so the gains were too high.
+
+**Setpoint.** With KX active, a wrong setpoint does not make the robot run away; it stands off-centre,
+where Kp x setpoint error = KX x travel. The mean travel of -898 counts in the 225 s run gives an
+error of 0.90 deg and a balance angle of about +0.20 deg; the mean angle of the same run is
++0.15 deg. The setpoint was changed from -0.7 (hand-held, 29 Nov) to **+0.15**. Mean travel then
+dropped to -143 counts.
+
+**IMU failure.** In the third Kp 80 run the IMU stopped answering while the robot was shaking
+(`IMU: 5 consecutive failed reads`), and two restarts read `WHO_AM_I=0x00`. The reset button did not
+clear it; unplugging and re-plugging the board did. No loose wire was found. A locked-up I2C bus or
+IMU would fit this, but the cause is not proven. It has not happened again in the later logs.
+
+## Result: balance test (27 Dec 2026)
+Log: [`control/p4-gate-1.csv`](../control/p4-gate-1.csv), final gains, one log, no changes between
+runs. Pack voltage 11.59 V before and 11.58 V after (DMM). USB and serial cables attached. Each run:
+arm, let go, about 35 s hands-off (timed by hand), take hold, disarm with the button. The log marks
+arming and disarming but not the moment of release.
+
+| Run | Armed | Farthest from start | Lean, from 4 s after arming | Peak command |
+|---|---|---|---|---|
+| 1 | 46.1 s | 496 counts (11.4 cm) | -1.6 to +1.9 deg | 149 |
+| 2 | 45.2 s | 474 counts (10.9 cm) | -1.8 to +1.8 deg | 141 |
+| 3 | 51.1 s | 380 counts (8.7 cm) | -1.8 to +1.6 deg | 137 |
+| 4 | 51.4 s | 264 counts (6.1 cm) | -1.6 to +1.8 deg | 117 |
+| 5 | 58.1 s | 462 counts (10.6 cm) | -1.3 to +1.8 deg | 197 |
+
+**5 of 5**, no cut-out, 0 missed ticks, 0 IMU read errors. Figures are from the 20 Hz telemetry.
+Centimetres assume the 65 mm wheel diameter and 890 counts per turn.
+
+The robot never stands still: it rocks by about 1 deg every few seconds. Friction in the drive takes
+up roughly 40-60 counts of the command, which at Kp 40 is 1 to 1.5 deg of lean, so it is the likely
+reason (estimated, not tested).
+
+## Result: push recovery, one direction (27 Dec 2026)
+Log: [`control/p4-push-1.csv`](../control/p4-push-1.csv), same firmware. Five finger pushes on the top
+deck, all in the + direction. The push force was not measured.
+
+| Push | PC time | Rolled | Largest lean |
+|---|---|---|---|
+| 1 | 20.3 s | 9.6 cm | 2.5 deg |
+| 2 | 33.6 s | 15.3 cm | 2.6 deg |
+| 3 | 50.9 s | 28.6 cm | 5.0 deg |
+| 4 | 71.0 s | 23.1 cm | 2.9 deg |
+| 5 | 89.2 s | 19.8 cm | 3.9 deg |
+
+It recovered from all five; the lean was back within 2 deg after at most 2.0 s. Peak command 677 of
+999. Pushes in the other direction were tried without a log and are not counted here.
+
+**Heading.** Both motors get the same command and nothing controls the heading. In phone videos of
+26 and 27 Dec the robot turned by roughly 80-90 deg in under two minutes (judged by eye). Uneven
+friction or the cables could cause it; not separated yet.
+
+## Calibration guard (29 Nov 2026; first triggered on hardware 25 Dec)
 Seven boots in the logs printed an X-axis `gyro_bias`: -324.8 (`phase05-loop-rate.csv`, 23 Nov),
 -304.2 (`p4-tilt-axes-x.csv`), -230.6 (`p4-sign-kp40.csv`), -375.8 and -649.9 (the two boots in
 `p4-sign-kp40-neg.csv`), -295.3 (`p4-setpoint.csv`) and +238.2 (`p4-kp40.csv`). Five fall between
@@ -217,10 +313,11 @@ still the robot was when it calibrated.
 The gyro rate logged with the robot at rest has an SD of 0.05 deg/s (quietest 5 s of
 `phase05-loop-rate.csv`), and hand-held at the balance point it has an SD of 2.28 deg/s
 (`p4-setpoint.csv`, 15-41 s). The 0.5 deg/s threshold sits between the two, ten times the at-rest
-spread. The 1 deg accelerometer threshold was chosen, not derived. The code builds clean with
-`-Wall`, **but the guard has not yet been triggered on hardware**: every log in this commit
-predates it (the boot lines that survive have the old format, without `sd=`). Testing it by
-wobbling the robot during calibration is an open item.
+spread. The 1 deg accelerometer threshold was chosen, not derived.
+
+The November logs predate the guard. It first triggered on 25 Dec (`p4-dryrun-2.csv`: spread
+0.58 deg/s, refused, accepted on the next attempt at 0.06 deg/s). All eight December logs show at
+least one refused attempt, and the biases then accepted lie between -326.1 and -313.4 LSB.
 
 ## Corrections to earlier records
 - The September note that "with `MOTOR_B_SIGN = -1`, both encoders counted up when both motors were
@@ -233,8 +330,10 @@ wobbling the robot during calibration is an open item.
   (it was already in place for the Phase 4 re-run of 23 Nov) and has been moved to the resolved list.
 
 ## Not done yet
-Kd and Ki tuning, setpoint refinement from a settled run, encoder telemetry, stable balance, push
-recovery, demo GIF. Hardware: no power switch is fitted (the battery connector is the only way to cut
+Untethered run, push recovery logged in the second direction, a run on a full battery (all December
+runs with a recorded voltage were at about 11.6 V), heading control, demo GIF.
+
+Hardware: no power switch is fitted (the battery connector is the only way to cut
 power), and the motor stall current has not been checked against the TB6612FNG limits.
 
 Photo of the assembled robot: [`media/phase05-assembled-robot.jpg`](../media/phase05-assembled-robot.jpg).

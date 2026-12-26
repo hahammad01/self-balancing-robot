@@ -408,6 +408,9 @@ go off on release; red stays off.
 - An accidental press of B2 (reset) mid-run put a second boot inside `p4-sign-kp40-neg.csv`.
 
 **Open questions:**
+> **Correction (27 Dec 2026):** the first line below is wrong. Kp 40 did not keep the robot up; my
+> hands were catching it in both Kd runs. Released on 25 Dec with the same gains, it fell 10 times
+> out of 10.
 - Kp 40 keeps the robot up but it rocks continuously at roughly 0.3 Hz and will not settle. Kd 0.8
   did not reduce the rocking (angle SD 5.04 → 5.17 deg). Working the derivative term out at the
   frequency of the rocking rather than from its RMS, Kd 0.8 is worth under 4 % of the proportional
@@ -421,6 +424,49 @@ go off on release; red stays off.
   apart. That is the next change.
 
 **Commit:** Phase 5: chassis verification, control sign, first closed-loop runs, calibration guard.
+
+---
+
+## 2026-12-25 → 2026-12-27 — Phase 5: release test, wheel feedback, first hands-off balance
+
+**Did:**
+- Added wheel speed and travel from the encoders (`wheels.c`), a 200 Hz recorder that prints the last
+  20 s after disarming (`recorder.c`), cut-outs for wheel speed and travel, and a watchdog.
+- Let the robot go with the November gains and did not catch it: 10 falls out of 10
+  (`p4-release-1.csv`).
+- Added wheel-speed feedback (KV), then wheel-travel feedback (KX). With Kp 40, Kd 2, KV 0.32 and
+  KX 0.04 it balanced hands-off for 225 s, until the log ended (`p4-kx004-1.csv`).
+- Corrected the setpoint from -0.7 to +0.15 deg using that run.
+- Balance test: 5 of 5 hands-off runs of about 35 s (`p4-gate-1.csv`). Push test: recovered from
+  5 of 5 finger pushes, all in one direction (`p4-push-1.csv`).
+
+**Learned (the why):**
+- PWM sets the wheel speed, not the acceleration. With angle feedback only, a steady lean gives a
+  steady speed, and a steady speed cannot push the robot upright again. Feeding the wheel speed back
+  makes the wheels keep speeding up for as long as the robot leans.
+- With position hold on, a wrong setpoint shows up as standing in the wrong place. The robot stood
+  about 20 cm off to one side because the setpoint was 0.9 deg out. The average travel of a long run
+  gives the error directly.
+- Position hold uses the average of both wheels, so it cannot see the robot turning on the spot.
+  That is why the heading drifts.
+
+**Broke / debugged:**
+- Kp 80 with KV 0.35 shook at 4-5 Hz and fell. Those gains came from a simulation with less delay than
+  the real drive. Halving Kp stopped the shaking.
+- After the shaking the IMU stopped answering, and the reset button did not bring it back. Re-plugging
+  the board did. Cause not found.
+- One set of test runs was done on the old firmware because I had built the new one but not flashed
+  it. The boot line showed the old gains. Read the boot line before every run.
+- The recording is only sent after disarming, so stopping the logger first loses it. That happened in
+  both long runs. Disarm first, wait about 25 s, then stop the logger.
+
+**Open questions:**
+- What locked up the IMU?
+- How much of the remaining 1 deg rocking is friction in the drive?
+- Does the heading drift come from the motors or from the cables?
+- Does it behave the same on a full battery (12.6 V) and without cables?
+
+**Commit:** Phase 5: robot balances hands-off with wheel-speed and wheel-travel feedback.
 
 <!--
 Template for each entry:

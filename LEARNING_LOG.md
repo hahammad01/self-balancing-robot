@@ -8,6 +8,9 @@ the action), what broke and how I fixed it, and what I don't understand yet.
 > unchanged except where an entry was checked against the committed code and the logged data
 > in `control/` and found to be wrong or incomplete. Every such change is marked
 > **Correction (30 Oct 2026)** and says what the evidence is.
+>
+> **Note (27 Dec 2026).** The commit hashes quoted below were updated to match the current repository
+> history.
 
 ---
 
@@ -32,7 +35,7 @@ settings, not code.
 
 **Open questions:** None recorded at the time.
 
-**Commit:** No commit at the time. The project was first committed in `e86aef6` (2026-09-23),
+**Commit:** No commit at the time. The project was first committed in `064ec9f` (2026-09-23),
 together with the Phase 2 and Phase 4 firmware. The committed `main.c` is the final state of
 this session. The 1 Hz toggle loop was replaced by button code and is not in the repo.
 > **Correction (23 Nov 2026):** this entry used to say that holding B1 lights the green, orange
@@ -82,9 +85,9 @@ prints at all, UART works, so the problem is I2C or logic. Cut every problem in 
 
 **Open questions:** None recorded at the time.
 
-**Commits:** `cbfd7bf` and `0e023a1` (learning-log entries), `0c145f4` (README status).
-Despite its message, `cbfd7bf` contains only `LEARNING_LOG.md`. The `phase02_imu` firmware was
-first committed in `e86aef6` (2026-09-23), and by then it already held the Phase 3 filter code,
+**Commits:** `bb17cf3` and `6c1d6bd` (learning-log entries), `a8f19df` (README status).
+Despite its message, `bb17cf3` contains only `LEARNING_LOG.md`. The `phase02_imu` firmware was
+first committed in `064ec9f` (2026-09-23), and by then it already held the Phase 3 filter code,
 so the raw-stream-only version of this program is not preserved as separate code.
 
 ---
@@ -170,8 +173,8 @@ behaviour is unchanged so the code still matches the logged data.
 logs). The gyro-only angle visibly drifts while the fused angles stay with the accel. Plots
 for each run are in `control/`.
 
-**Commit:** `fd54aa5` — CSV logs, plots and `plot_tilt.py`. The filter firmware itself was first
-committed in `e86aef6` (2026-09-23), as part of `firmware/phase02_imu`.
+**Commit:** `7acb09e` — CSV logs, plots and `plot_tilt.py`. The filter firmware itself was first
+committed in `064ec9f` (2026-09-23), as part of `firmware/phase02_imu`.
 
 ---
 
@@ -237,8 +240,8 @@ and what exactly resolved the power dropout; counts per wheel revolution (to mea
 the F407, unlike TIM3), motor B wiring, and the A/B sign convention. Adding a second motor and
 closing a control loop in the same step means two failure sources at once.
 
-**Commits:** `e86aef6` (firmware, docs; also the first commit of the Phase 1 and Phase 2
-firmware) and `dc26258` (README).
+**Commits:** `064ec9f` (firmware, docs; also the first commit of the Phase 1 and Phase 2
+firmware) and `a777a7d` (README).
 
 ---
 
@@ -304,7 +307,7 @@ started; no closed loop; no balance.
 - The ticks-per-second check counts TIM6 ticks against `HAL_GetTick()`, which comes from the same
   clock, so it cannot detect a wrong clock. The rate has to be checked against the PC.
 
-**Commit:** `ec2fe5a`.
+**Commit:** `8cafd61`.
 
 ---
 
